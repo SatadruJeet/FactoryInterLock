@@ -1,0 +1,78 @@
+@host = http://localhost:5080
+
+### List junctions
+GET {{host}}/api/junctions
+
+### Create Junction B
+POST {{host}}/api/junctions
+Content-Type: application/json
+
+{ "id": "B", "name": "Junction B", "auto_ack": true }
+
+### Telemetry: truck arrives from the north
+POST {{host}}/api/telemetry/events
+Content-Type: application/json
+
+{ "junction_id": "A", "event_id": "evt-1", "vehicle_id": "T-100", "vehicle_type": "TRUCK",
+  "event_type": "VEHICLE_ARRIVED", "direction": "NORTH", "sequence_no": 1, "timestamp": "2026-12-06T10:00:00Z" }
+
+### Same event again -> 200 DUPLICATE (idempotent)
+POST {{host}}/api/telemetry/events
+Content-Type: application/json
+
+{ "junction_id": "A", "event_id": "evt-1", "vehicle_id": "T-100", "vehicle_type": "TRUCK",
+  "event_type": "VEHICLE_ARRIVED", "direction": "NORTH", "sequence_no": 1, "timestamp": "2026-12-06T10:00:00Z" }
+
+### Truck cleared
+POST {{host}}/api/telemetry/events
+Content-Type: application/json
+
+{ "junction_id": "A", "event_id": "evt-2", "vehicle_id": "T-100", "vehicle_type": "TRUCK",
+  "event_type": "VEHICLE_CLEARED", "direction": "NORTH", "sequence_no": 2, "timestamp": "2026-12-06T10:00:09Z" }
+
+### Malformed -> 400
+POST {{host}}/api/telemetry/events
+Content-Type: application/json
+
+{ "junction_id": "A", "event_id": "", "vehicle_id": "X", "vehicle_type": "TRUCK",
+  "event_type": "VEHICLE_ARRIVED", "direction": "NORTH", "sequence_no": -1, "timestamp": "2026-12-06T10:00:00Z" }
+
+### Emergency vehicle from the east
+POST {{host}}/api/telemetry/events
+Content-Type: application/json
+
+{ "junction_id": "A", "event_id": "evt-amb-1", "vehicle_id": "AMB-1", "vehicle_type": "EMERGENCY",
+  "event_type": "VEHICLE_ARRIVED", "direction": "EAST", "sequence_no": 1, "timestamp": "2026-12-06T10:01:00Z" }
+
+### Manual green request (409 if emergency active / locked by other operator)
+POST {{host}}/api/junctions/A/commands
+Content-Type: application/json
+
+{ "type": "MANUAL_GREEN_REQUEST", "direction": "SOUTH", "duration_seconds": 60, "operator_id": "op1" }
+
+### Return to automatic
+POST {{host}}/api/junctions/A/commands
+Content-Type: application/json
+
+{ "type": "RETURN_TO_AUTOMATIC", "operator_id": "op1" }
+
+### Turn auto-ACK off so you can answer commands by hand
+POST {{host}}/api/junctions/A/simulation
+Content-Type: application/json
+
+{ "auto_ack": false }
+
+### Controller ACK / NACK / OFFLINE (optional delay_ms for a delayed ACK)
+POST {{host}}/api/controller/ack
+Content-Type: application/json
+
+{ "junction_id": "A", "result": "ACK" }
+
+### Delayed ACK (arrives after the 3s deadline -> DEGRADED)
+POST {{host}}/api/controller/ack
+Content-Type: application/json
+
+{ "junction_id": "A", "result": "ACK", "delay_ms": 6000 }
+
+### Audit history, filtered
+GET {{host}}/api/junctions/A/history?type=SIGNAL_COMMAND&direction=&mode=AUTOMATIC&limit=50

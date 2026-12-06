@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory Interlock - Operator Console</title>
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<style>
+  :root { --bg:#10151c; --card:#1a222d; --line:#2b3645; --txt:#e6edf3; --mut:#8b98a9; --ok:#2ecc71; --warn:#f1c40f; --bad:#e74c3c; --blue:#3b82f6; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.4 system-ui,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--txt); }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; padding:12px 16px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0 12px 0 0; }
+  main { display:grid; gap:12px; padding:12px 16px; grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--mut); margin:0 0 10px; }
+  .wide { grid-column:1/-1; }
+  button,select,input { font:inherit; color:var(--txt); background:#222c3a; border:1px solid var(--line); border-radius:6px; padding:6px 10px; }
+  button { cursor:pointer; } button:hover:not(:disabled) { border-color:var(--blue); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  button.danger { border-color:var(--bad); } button.primary { background:var(--blue); border-color:var(--blue); }
+  .row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-bottom:8px; }
+  .banner { padding:8px 16px; font-weight:600; } .banner.err { background:#5b1f1f; } .banner.info { background:#1f3b5b; }
+  .badge { padding:2px 10px; border-radius:99px; font-weight:700; font-size:12px; }
+  .AUTOMATIC{background:#1d4d33} .MANUAL{background:#1d3f66} .EMERGENCY{background:#7a1f1f} .DEGRADED{background:#6b4e00}
+  .grid { display:grid; grid-template-columns:1fr 1fr 1fr; grid-template-rows:auto auto auto; gap:6px; max-width:520px; margin:auto; }
+  .cell { background:#0c1117; border:1px solid var(--line); border-radius:8px; padding:8px; text-align:center; min-height:96px; }
+  .cell.N{grid-column:2;grid-row:1} .cell.W{grid-column:1;grid-row:2} .cell.E{grid-column:3;grid-row:2} .cell.S{grid-column:2;grid-row:3}
+  .center { grid-column:2; grid-row:2; display:flex; align-items:center; justify-content:center; background:#222; border-radius:8px; font-size:12px; color:var(--mut); text-align:center; }
+  .lights { display:flex; gap:4px; justify-content:center; align-items:center; margin:4px 0; }
+  .lights .lbl { font-size:10px; color:var(--mut); width:52px; text-align:right; }
+  .lamp { width:14px; height:14px; border-radius:50%; background:#333; display:inline-block; }
+  .lamp.r.on{background:#ff3b30;box-shadow:0 0 8px #ff3b30} .lamp.y.on{background:#ffd60a;box-shadow:0 0 8px #ffd60a} .lamp.g.on{background:#30d158;box-shadow:0 0 8px #30d158}
+  .q { font-size:20px; font-weight:700; } .tag { font-size:10px; padding:1px 6px; border-radius:4px; background:#333; margin:1px; display:inline-block; }
+  .tag.EMERGENCY { background:var(--bad); }
+  table { width:100%; border-collapse:collapse; font-size:12px; } th,td { text-align:left; padding:4px 6px; border-bottom:1px solid var(--line); }
+  th { color:var(--mut); } .scroll { max-height:300px; overflow:auto; }
+  .kv { display:grid; grid-template-columns:auto 1fr; gap:2px 12px; font-size:13px; } .kv b { color:var(--mut); font-weight:500; }
+  .ok{color:var(--ok)} .bad{color:var(--bad)} .mut{color:var(--mut)}
+</style>
+</head>
+<body>
+<div id="app">
+  <div v-if="offline" class="banner err">Backend is offline or unreachable - retrying every second...</div>
+  <div v-if="msg" class="banner" :class="msg.kind" @click="msg=null">{{ msg.text }} <span class="mut">(click to dismiss)</span></div>
+
+  <header>
+    <h1>Factory Interlock - Operator Console</h1>
+    <label>Junction
+      <select v-model="currentId" @change="switchJunction">
+        <option v-for="j in junctions" :key="j.id" :value="j.id">{{ j.id }} - {{ j.name }}</option>
+      </select>
+    </label>
+    <form class="row" style="margin:0" @submit.prevent="createJunction">
+      <input v-model="newId" placeholder="new id (e.g. B)" size="10" maxlength="32">
+      <input v-model="newName" placeholder="name" size="14">
+      <button :disabled="busy || !newId">+ Create junction</button>
+    </form>
+    <span v-if="view" class="badge" :class="view.mode">{{ view.mode }}</span>
+  </header>
+
+  <div v-if="loading" class="banner info">Loading...</div>
+
+  <main v-if="view">
+    <!-- LIVE VIEW -->
+    <section class="card">
+      <h2>Live intersection - {{ view.name }}</h2>
+      <div class="grid">
+        <div v-for="d in dirs" :key="d.key" class="cell" :class="d.letter">
+          <div><b>{{ d.key }}</b> &nbsp; queue <span class="q">{{ queue(d.key).count }}</span></div>
+          <lights label="actual" :signal="view.actual_known ? sig(view.actual_signals, d.key) : null"></lights>
+          <lights label="desired" :signal="sig(view.desired_signals, d.key)"></lights>
+          <div><span v-for="v in queue(d.key).vehicles" :key="v.vehicle_id" class="tag" :class="v.vehicle_type" :title="v.vehicle_id">{{ v.vehicle_type.slice(0,3) }} {{ Math.round(v.wait_seconds) }}s</span></div>
+        </div>
+        <div class="center">step<br>{{ view.step }}<br>{{ view.served_axis }}</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Status</h2>
+      <div class="kv">
+        <b>Mode</b><span>{{ view.mode }}</span>
+        <b>Controller</b><span :class="view.controller_status==='ONLINE' ? 'ok' : 'bad'">{{ view.controller_status }}</span>
+        <b>Desired vs actual</b><span :class="view.diverged ? 'bad' : 'ok'">{{ view.diverged ? (view.actual_known ? 'DIVERGED / awaiting ACK' : 'ACTUAL UNKNOWN (recovering)') : 'in sync' }}</span>
+        <b>Safety invariant</b><span :class="view.invariant_ok ? 'ok' : 'bad'">{{ view.invariant_ok ? 'OK - no conflicting signals' : 'VIOLATED' }}</span>
+        <b>Seconds in step</b><span>{{ view.seconds_in_step }}</span>
+        <b>Next axis</b><span>{{ view.next_axis || '-' }}</span>
+        <b>Scores</b><span>NS {{ view.scores[0].score }} / EW {{ view.scores[1].score }}</span>
+        <b>Manual holder</b><span>{{ view.manual_operator ? view.manual_operator + ' (' + view.manual_seconds_left + 's left)' : '-' }}</span>
+        <b>Pending command</b><span>{{ view.pending_command ? view.pending_command.id + ': ' + view.pending_command.step + ' ' + view.pending_command.axis : '-' }}</span>
+        <b>Degraded reason</b><span>{{ view.degraded_reason || '-' }}</span>
+      </div>
+    </section>
+
+    <!-- CONTROLS -->
+    <section class="card">
+      <h2>Simulation: vehicles</h2>
+      <div class="row">
+        <select v-model="vDir"><option v-for="d in dirs" :key="d.key">{{ d.key }}</option></select>
+        <select v-model="vType"><option>TRUCK</option><option>FORKLIFT</option><option>EMPLOYEE_VEHICLE</option><option>EMERGENCY</option></select>
+        <button :disabled="busy" @click="arrive(vDir, vType)">Vehicle arrives</button>
+        <button :disabled="busy" @click="clearOne(vDir, false)">Clear one</button>
+      </div>
+      <div class="row">
+        <button class="danger" :disabled="busy" @click="arrive(vDir, 'EMERGENCY')">Emergency arrives ({{ vDir }})</button>
+        <button :disabled="busy" @click="clearOne(vDir, true)">Clear emergency</button>
+      </div>
+      <button class="primary" :disabled="busy" @click="stress">Concurrent stress test (5 events at once)</button>
+      <div v-if="stressMsg" class="mut" style="margin-top:6px">{{ stressMsg }}</div>
+    </section>
+
+    <section class="card">
+      <h2>Operator: manual override</h2>
+      <div class="row">
+        <input v-model="operatorId" size="8" placeholder="operator">
+        <select v-model="mDir"><option v-for="d in dirs" :key="d.key">{{ d.key }}</option></select>
+        <input type="number" v-model.number="mSecs" min="15" max="300" style="width:70px"> s
+      </div>
+      <div class="row">
+        <button :disabled="busy || !canManual" @click="manual(mDir)">Manual green request</button>
+        <button :disabled="busy" @click="returnAuto">Return to automatic</button>
+      </div>
+      <div v-if="!canManual" class="mut">Manual requests are disabled while {{ view.pending_command ? 'a transition is awaiting ACK' : view.mode }}.</div>
+    </section>
+
+    <section class="card">
+      <h2>Simulated controller (PLC)</h2>
+      <div class="row">
+        <label><input type="checkbox" :checked="view.auto_ack" @change="setAuto($event.target.checked)"> auto-ACK every command</label>
+      </div>
+      <div class="row">
+        <button :disabled="busy" @click="ack('ACK')">ACK</button>
+        <button :disabled="busy" @click="ack('NACK')">NACK</button>
+        <button :disabled="busy" @click="ack('OFFLINE')">OFFLINE</button>
+        <button :disabled="busy" @click="ack('ACK', 6000)">Delayed ACK (6s)</button>
+      </div>
+      <div class="mut">Turn auto-ACK off, wait for AWAITING_ACK, then answer by hand. A NACK/OFFLINE/late ACK drives the junction to DEGRADED.</div>
+    </section>
+
+    <!-- AUDIT -->
+    <section class="card wide">
+      <h2>Audit log (immutable)</h2>
+      <div class="row">
+        <select v-model="fType" @change="loadHistory"><option value="">all types</option><option v-for="t in types" :key="t">{{ t }}</option></select>
+        <select v-model="fDir" @change="loadHistory"><option value="">all directions</option><option v-for="d in dirs" :key="d.key">{{ d.key }}</option></select>
+        <select v-model="fMode" @change="loadHistory"><option value="">all modes</option><option>AUTOMATIC</option><option>MANUAL</option><option>EMERGENCY</option><option>DEGRADED</option></select>
+        <button @click="loadHistory">Refresh</button>
+      </div>
+      <div class="scroll">
+        <table>
+          <tr><th>#</th><th>Time (UTC)</th><th>Type</th><th>Dir</th><th>Mode</th><th>Detail</th></tr>
+          <tr v-for="h in history" :key="h.id"><td>{{ h.id }}</td><td>{{ h.time.slice(11,23) }}</td><td>{{ h.type }}</td><td>{{ h.direction || '' }}</td><td>{{ h.mode }}</td><td>{{ h.detail }}</td></tr>
+        </table>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+const { createApp, ref, computed, onMounted, onUnmounted } = Vue;
+
+const Lights = {
+  props: ['signal', 'label'],
+  template: `<div class="lights"><span class="lbl">{{ label }}</span>
+    <i :class="['lamp','r',{on: signal==='RED'}]"></i><i :class="['lamp','y',{on: signal==='YELLOW'}]"></i><i :class="['lamp','g',{on: signal==='GREEN'}]"></i></div>`
+};
+
+async function api(path, opts = {}) {
+  let res;
+  try { res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts }); }
+  catch (e) { const err = new Error('Backend offline'); err.offline = true; throw err; }
+  const text = await res.text();
+  let body = null; try { body = text ? JSON.parse(text) : null; } catch {}
+  if (!res.ok) throw new Error((body && (body.message || body.error || body.title)) || ('HTTP ' + res.status));
+  return body;
+}
+const post = (p, b) => api(p, { method: 'POST', body: JSON.stringify(b) });
+
+createApp({
+  components: { lights: Lights },
+  setup() {
+    const dirs = [{ key: 'NORTH', letter: 'N' }, { key: 'WEST', letter: 'W' }, { key: 'EAST', letter: 'E' }, { key: 'SOUTH', letter: 'S' }];
+    const types = ['VEHICLE_ARRIVED', 'VEHICLE_CLEARED', 'SIGNAL_COMMAND', 'CONTROLLER_ACK', 'CONTROLLER_NACK', 'CONTROLLER_OFFLINE', 'ACK_TIMEOUT',
+      'EMERGENCY_PREEMPT', 'EMERGENCY_CLEARED', 'MANUAL_REQUEST', 'MANUAL_EXPIRED', 'RETURN_TO_AUTOMATIC', 'COMMAND_REJECTED',
+      'TELEMETRY_DUPLICATE', 'TELEMETRY_STALE', 'TELEMETRY_REJECTED', 'RECOVERY', 'JUNCTION_CREATED'];
+
+    const junctions = ref([]), currentId = ref(''), view = ref(null), history = ref([]);
+    const loading = ref(true), offline = ref(false), busy = ref(false), msg = ref(null), stressMsg = ref('');
+    const vDir = ref('NORTH'), vType = ref('TRUCK'), mDir = ref('NORTH'), mSecs = ref(60), operatorId = ref('op1');
+    const fType = ref(''), fDir = ref(''), fMode = ref('');
+    const newId = ref(''), newName = ref('');
+    let timer, tick = 0;
+
+    const canManual = computed(() => view.value && !view.value.pending_command && !['EMERGENCY', 'DEGRADED'].includes(view.value.mode));
+    const queue = d => view.value.queues.find(q => q.direction === d);
+    const sig = (s, d) => (d === 'NORTH' || d === 'SOUTH') ? s.north_south : s.east_west;
+    const fail = e => { if (!e.offline) msg.value = { kind: 'err', text: e.message }; };
+
+    async function refresh() {
+      try {
+        junctions.value = await api('/api/junctions');
+        if (!currentId.value && junctions.value.length) currentId.value = junctions.value[0].id;
+        view.value = junctions.value.find(j => j.id === currentId.value) || null;
+        offline.value = false;
+        if (tick++ % 3 === 0) await loadHistory();
+      } catch (e) { offline.value = !!e.offline; fail(e); }
+      finally { loading.value = false; }
+    }
+    async function loadHistory() {
+      if (!currentId.value) return;
+      const q = new URLSearchParams({ limit: 100 });
+      if (fType.value) q.set('type', fType.value);
+      if (fDir.value) q.set('direction', fDir.value);
+      if (fMode.value) q.set('mode', fMode.value);
+      try { history.value = await api(`/api/junctions/${currentId.value}/history?` + q); } catch (e) { fail(e); }
+    }
+    async function guarded(fn) {
+      busy.value = true;
+      try { await fn(); } catch (e) { offline.value = !!e.offline; fail(e); }
+      finally { busy.value = false; await refresh(); }
+    }
+    const switchJunction = () => { view.value = junctions.value.find(j => j.id === currentId.value); loadHistory(); };
+
+    const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2));
+    const sendEvent = (type, vehicleId, vehicleType, direction, seq) => post('/api/telemetry/events', {
+      junction_id: currentId.value, event_id: uid(), vehicle_id: vehicleId, vehicle_type: vehicleType,
+      event_type: type, direction, sequence_no: seq, timestamp: new Date().toISOString()
+    });
+    const arrive = (dir, type) => guarded(() => sendEvent('VEHICLE_ARRIVED', 'V-' + uid().slice(0, 6), type, dir, 1));
+    const clearOne = (dir, emergencyOnly) => guarded(async () => {
+      const v = queue(dir).vehicles.find(x => !emergencyOnly || x.vehicle_type === 'EMERGENCY');
+      if (!v) throw new Error('No matching vehicle waiting in ' + dir);
+      await sendEvent('VEHICLE_CLEARED', v.vehicle_id, v.vehicle_type, dir, 2);
+    });
+    const manualCall = dir => post(`/api/junctions/${currentId.value}/commands`,
+      { type: 'MANUAL_GREEN_REQUEST', direction: dir, duration_seconds: mSecs.value, operator_id: operatorId.value });
+    const manual = dir => guarded(() => manualCall(dir));
+    const returnAuto = () => guarded(() => post(`/api/junctions/${currentId.value}/commands`, { type: 'RETURN_TO_AUTOMATIC', operator_id: operatorId.value }));
+    const ack = (result, delay) => guarded(async () => {
+      await post('/api/controller/ack', { junction_id: currentId.value, result, delay_ms: delay || null });
+      if (delay) msg.value = { kind: 'info', text: `ACK scheduled in ${delay / 1000}s - if the command deadline passes first, the junction goes DEGRADED.` };
+    });
+    const setAuto = v => guarded(() => post(`/api/junctions/${currentId.value}/simulation`, { auto_ack: v }));
+    const createJunction = () => guarded(async () => {
+      const j = await post('/api/junctions', { id: newId.value.trim(), name: newName.value.trim() || null });
+      currentId.value = j.id; newId.value = ''; newName.value = '';
+    });
+
+    const stress = () => guarded(async () => {
+      const before = Date.now();
+      const calls = [
+        sendEvent('VEHICLE_ARRIVED', 'S-T1', 'TRUCK', 'NORTH', 1),
+        sendEvent('VEHICLE_ARRIVED', 'S-F1', 'FORKLIFT', 'EAST', 1),
+        sendEvent('VEHICLE_ARRIVED', 'S-AMB', 'EMERGENCY', 'WEST', 1),
+        manualCall('SOUTH'),
+        sendEvent('VEHICLE_ARRIVED', 'S-E1', 'EMPLOYEE_VEHICLE', 'SOUTH', 1)
+      ];
+      const r = await Promise.allSettled(calls);
+      const ok = r.filter(x => x.status === 'fulfilled').length;
+      const rejected = r.filter(x => x.status === 'rejected').map(x => x.reason.message);
+      stressMsg.value = `5 requests in ${Date.now() - before} ms: ${ok} accepted, ${rejected.length} rejected` +
+        (rejected.length ? ` (${rejected.join('; ')})` : '') + '. Check the audit log and the safety invariant.';
+    });
+
+    onMounted(() => { refresh(); timer = setInterval(refresh, 1000); });
+    onUnmounted(() => clearInterval(timer));
+
+    return { dirs, types, junctions, currentId, view, history, loading, offline, busy, msg, stressMsg, vDir, vType, mDir, mSecs, operatorId,
+      fType, fDir, fMode, newId, newName, canManual, queue, sig, switchJunction, loadHistory, arrive, clearOne, manual, returnAuto,
+      ack, setAuto, createJunction, stress };
+  }
+}).mount('#app');
+</script>
+</body>
+</html>
